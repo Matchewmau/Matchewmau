@@ -65,7 +65,7 @@
 | [**PConnect**](https://matchewmau.github.io/tron-portfolio/) | Multi-tenant B2B distribution and e-commerce platform with RBAC, tiered commissions, and real-time inventory sync. Cut manual order processing by 35% with sub-200 ms API responses. | Laravel · PHP · MySQL · Tailwind CSS |
 | [**TJ Fitness**](https://matchewmau.github.io/tron-portfolio/) | Gym management system automating member onboarding, renewals, attendance, and financial tracking. | PHP · MySQL · JavaScript · Tailwind CSS |
 | [**Marketplace**](https://github.com/Matchewmau/marketplace) | Buy-and-sell app with photo listings, search and filters, category pages, and a seller inbox. | TypeScript · Next.js · Supabase |
-| [**Solace**](https://github.com/Matchewmau/solace) | Cafe management system. | TypeScript |
+| [**Solace**](https://github.com/Matchewmau/solace) | Cafe management system: point of sale, menu and recipes, inventory, and finance (expenses, bills, loans, salaries, payables) with a sales dashboard and due-date alerts. Ships in two editions: [`main`](https://github.com/Matchewmau/solace/tree/main) runs offline on the cafe's local network (a laptop serves the tablet, which connects by QR code), and [`deploy`](https://github.com/Matchewmau/solace/tree/deploy) is the [cloud version](https://solace-beryl-omega.vercel.app) on Vercel and Supabase. | React · TypeScript · Tailwind CSS · Express · SQLite (LAN) · Supabase Postgres + Vercel (cloud) |
 | [**Tron Portfolio**](https://github.com/Matchewmau/tron-portfolio) | My developer portfolio, with project case studies and CI/CD to GitHub Pages. | React · TypeScript · Tailwind CSS · Framer Motion |
 
 ## GitHub analytics
