@@ -66,7 +66,7 @@ const firstRow = new Date(`${days[0].date}T00:00:00Z`).getUTCDay();
 // path that avoids its own body. The random order is seeded by the date, so
 // the hunt is different every day. It only ever steps on real grid cells.
 
-const START_LEN = 2; // cells
+const START_LEN = 1; // cells: starts as a single block
 const CHOICES = 5; // pick the next meal at random among this many nearest
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const key = (p) => `${p.c},${p.r}`;
