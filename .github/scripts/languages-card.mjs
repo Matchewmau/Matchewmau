@@ -14,6 +14,8 @@ if (!user) throw new Error("Pass a GitHub username as the first argument.");
 const TOP = 6;
 // Notebook byte counts include embedded outputs and images, which swamps real code.
 const EXCLUDE = new Set(["Jupyter Notebook"]);
+// Repos whose name matches any of these are left out of the chart entirely.
+const SKIP_REPOS = [/supost/i];
 // No single repo may count for more than this much code, so one giant repo
 // (often generated or vendored files) cannot swamp everything else.
 const MAX_BYTES_PER_REPO = 2_000_000;
@@ -59,7 +61,8 @@ if (process.env.LANGUAGES_TOKEN) {
 repos ??= await listRepos(`https://api.github.com/users/${user}/repos?type=owner`, headers);
 
 const totals = new Map();
-for (const repo of repos.filter((r) => !r.fork)) {
+const counted = repos.filter((r) => !r.fork && !SKIP_REPOS.some((re) => re.test(r.name)));
+for (const repo of counted) {
   const langs = Object.entries(await get(repo.languages_url, headers)).filter(([name]) => !EXCLUDE.has(name));
   const size = langs.reduce((sum, [, bytes]) => sum + bytes, 0);
   const scale = size > MAX_BYTES_PER_REPO ? MAX_BYTES_PER_REPO / size : 1;
@@ -119,6 +122,5 @@ ${bars}
 
 await mkdir("dist", { recursive: true });
 await writeFile("dist/languages.svg", svg);
-const counted = repos.filter((r) => !r.fork);
 console.log(`${scope} repos: ${counted.length} counted (${counted.filter((r) => r.private).length} private)`);
 console.log(rows.map((r) => `${r.name.padEnd(14)} ${r.pct.toFixed(1)}%`).join("\n"));
