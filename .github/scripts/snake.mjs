@@ -61,19 +61,23 @@ const COLS = col + 1;
 const firstRow = new Date(`${days[0].date}T00:00:00Z`).getUTCDay();
 
 // ---- route -----------------------------------------------------------------
-// The snake comes in through a door on the left edge and hunts: each time it picks one of the
-// few nearest remaining contribution cells at random and walks to it along a
-// path that avoids its own body. The random order is seeded by the date, so
-// the hunt is different every day. It only ever steps on real grid cells.
+// The snake slides in through a door on the left edge, then hunts: each time
+// it picks one of the few nearest remaining contribution cells at random and
+// walks to it. When everything is eaten it goes home and leaves by the door.
+//
+// Classic snake rules apply: running into its own body is game over. Paths
+// are planned around where the body will be at each future step, and every
+// finished route is replayed by a referee (`collisions`) before it is used.
+// If a hunt ends in a trap or a collision, another random hunt is tried.
 
 const START_LEN = 1; // cells: starts as a single block
 const CHOICES = 5; // pick the next meal at random among this many nearest
+const MAX_ATTEMPTS = 500;
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const key = (p) => `${p.c},${p.r}`;
+const door = { c: 0, r: Math.max(firstRow, 3) };
 
-let seed = 0;
-for (const ch of days[days.length - 1].date) seed = (Math.imul(seed, 31) + ch.charCodeAt(0)) >>> 0;
-const rand = () => {
+const rng = (seed) => () => {
   seed = (seed + 0x6d2b79f5) >>> 0;
   let t = seed;
   t = Math.imul(t ^ (t >>> 15), t | 1);
@@ -81,90 +85,136 @@ const rand = () => {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
 
-const food = new Set([...cells].filter(([, level]) => level > 0).map(([k]) => k));
-// The door: a cell on the left edge. The snake slides in from just outside the
-// picture, and leaves the same way once everything is eaten.
-const door = { c: 0, r: Math.max(firstRow, 3) };
-let head = { c: -1, r: door.r };
-const route = [head];
-const eats = []; // step index at which the head first reaches each contribution cell
-const lastVisit = new Map([[key(head), 0]]);
-const bite = () => {
-  if (food.delete(key(head))) eats.push(route.length - 1);
-};
-const step = (p) => {
-  head = p;
-  route.push(p);
-  lastVisit.set(key(p), route.length - 1);
-  bite();
-};
-step(door);
+function buildRoute(seed) {
+  const rand = rng(seed);
+  const food = new Set([...cells].filter(([, level]) => level > 0).map(([k]) => k));
+  let head = { c: -1, r: door.r }; // just outside the picture
+  const route = [head];
+  const eats = []; // step index at which the head reaches each contribution cell
+  const lastVisit = new Map();
+  const step = (p) => {
+    head = p;
+    route.push(p);
+    lastVisit.set(key(p), route.length - 1);
+    if (food.delete(key(p))) eats.push(route.length - 1);
+  };
+  step(door);
 
-// Is the body still on cell k when the head would arrive there, `d` steps from now?
-const occupied = (k, d, slack) => {
-  const j = lastVisit.get(k);
-  const tail = route.length - 1 + d - (START_LEN + eats.length) - 1 - slack;
-  return j !== undefined && j > tail;
-};
+  // Will the body still be on cell k when the head gets there `d` steps from
+  // now? (Keeps one spare cell behind the tail so the head never grazes it.)
+  const occupied = (k, d) => {
+    const j = lastVisit.get(k);
+    return j !== undefined && j > route.length - 1 + d - (START_LEN + eats.length) - 1;
+  };
 
-// Breadth-first search to `target`.
-//   mode 0: avoid the body and all other food (so the tail timing is exact)
-//   mode 1: avoid the body with some slack, may eat other food on the way
-//   mode 2: ignore everything; last resort if the snake has boxed itself in
-function findPath(target, mode) {
-  const prev = new Map([[key(head), null]]);
-  let frontier = [head];
-  for (let d = 1; frontier.length; d++) {
-    const next = [];
-    for (const p of frontier) {
+  // Shortest path to `target` that avoids the body. Other food is treated as
+  // a wall, so the snake's length (and so the tail timing) is exact en route.
+  const findPath = (target) => {
+    const prev = new Map([[key(head), null]]);
+    let frontier = [head];
+    for (let d = 1; frontier.length; d++) {
+      const next = [];
+      for (const p of frontier) {
+        for (const [dc, dr] of DIRS) {
+          const q = { c: p.c + dc, r: p.r + dr };
+          const k = key(q);
+          if (!cells.has(k) || prev.has(k)) continue;
+          if (k !== target && food.has(k)) continue;
+          if (occupied(k, d)) continue;
+          prev.set(k, p);
+          if (k === target) {
+            const path = [];
+            for (let at = q; at !== head; at = prev.get(key(at))) path.unshift(at);
+            return path;
+          }
+          next.push(q);
+        }
+      }
+      frontier = next;
+    }
+    return null;
+  };
+
+  // No path right now: take one safe step towards the most open space and let
+  // the tail move out of the way. Returns false if the snake is boxed in.
+  const openSpace = (from) => {
+    const seen = new Set([key(from)]);
+    const queue = [from];
+    while (queue.length && seen.size < 60) {
+      const p = queue.pop();
       for (const [dc, dr] of DIRS) {
         const q = { c: p.c + dc, r: p.r + dr };
         const k = key(q);
-        if (!cells.has(k) || prev.has(k)) continue;
-        if (mode === 0 && k !== target && food.has(k)) continue;
-        if (mode < 2 && occupied(k, d, mode === 1 ? 4 : 0)) continue;
-        prev.set(k, p);
-        if (k === target) {
-          const path = [];
-          for (let at = q; at !== head; at = prev.get(key(at))) path.unshift(at);
-          return path;
-        }
-        next.push(q);
+        if (cells.has(k) && !seen.has(k) && !occupied(k, 0)) seen.add(k), queue.push(q);
       }
     }
-    frontier = next;
+    return seen.size;
+  };
+  const survive = () => {
+    const options = DIRS.map(([dc, dr]) => ({ c: head.c + dc, r: head.r + dr })).filter((q) => cells.has(key(q)) && !occupied(key(q), 1));
+    if (!options.length) return false;
+    options.sort((a, b) => openSpace(b) - openSpace(a));
+    step(options[0]);
+    return true;
+  };
+
+  let stalls = 0;
+  while (food.size) {
+    const byDistance = [...food]
+      .map((k) => {
+        const [c, r] = k.split(",").map(Number);
+        return { k, dist: Math.abs(c - head.c) + Math.abs(r - head.r) };
+      })
+      .sort((a, b) => a.dist - b.dist);
+    const pool = byDistance.slice(0, CHOICES);
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    let path = null;
+    for (const t of [...pool, ...byDistance.slice(CHOICES)]) if ((path = findPath(t.k))) break;
+    if (path) {
+      path.forEach(step);
+      stalls = 0;
+    } else if (++stalls > 80 || !survive()) return null;
   }
-  return null;
+
+  stalls = 0;
+  while (key(head) !== key(door)) {
+    const path = findPath(key(door));
+    if (path) path.forEach(step);
+    else if (++stalls > 80 || !survive()) return null;
+  }
+  // Keep going left until the whole body is out of the picture (anything left
+  // of the grid is clipped by the SVG edge).
+  for (let i = 1, out = START_LEN + eats.length + 2; i <= out; i++) step({ c: -i, r: door.r });
+  return { route, eats };
 }
 
-while (food.size) {
-  const byDistance = [...food]
-    .map((k) => {
-      const [c, r] = k.split(",").map(Number);
-      return { k, dist: Math.abs(c - head.c) + Math.abs(r - head.r) };
-    })
-    .sort((a, b) => a.dist - b.dist);
-  const pool = byDistance.slice(0, CHOICES);
-  for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(rand() * (i + 1));
-    [pool[i], pool[j]] = [pool[j], pool[i]];
+// The referee: replay the route and count the steps where the head lands on a
+// cell the body is still covering.
+function collisions({ route, eats }) {
+  let hits = 0;
+  for (let s = 1; s < route.length; s++) {
+    if (route[s].c < 0) continue; // outside the picture
+    const len = START_LEN + eats.filter((e) => e < s).length;
+    for (let j = Math.max(0, s - len + 1); j < s; j++) {
+      if (route[j].c === route[s].c && route[j].r === route[s].r) hits++;
+    }
   }
-  const candidates = [...pool, ...byDistance.slice(CHOICES)];
-  let path = null;
-  for (let mode = 0; mode < 3 && !path; mode++) {
-    for (const t of candidates) if ((path = findPath(t.k, mode))) break;
-  }
-  path.forEach(step);
+  return hits;
 }
 
-// Head home to the door, then keep going left until the whole body is out of
-// the picture (anything left of the grid is clipped by the SVG edge).
-if (key(head) !== key(door)) {
-  let home = null;
-  for (let mode = 0; mode < 3 && !home; mode++) home = findPath(key(door), mode);
-  home.forEach(step);
+let baseSeed = 0;
+for (const ch of days[days.length - 1].date) baseSeed = (Math.imul(baseSeed, 31) + ch.charCodeAt(0)) >>> 0;
+let hunt = null;
+let attempts = 0;
+while (!hunt && attempts < MAX_ATTEMPTS) {
+  const candidate = buildRoute(baseSeed + attempts++);
+  if (candidate && collisions(candidate) === 0) hunt = candidate;
 }
-for (let i = 1, out = START_LEN + eats.length + 2; i <= out; i++) step({ c: -i, r: door.r });
+if (!hunt) throw new Error(`No collision-free hunt found in ${MAX_ATTEMPTS} attempts; keeping the previous image.`);
+const { route, eats } = hunt;
 
 // ---- geometry and timing ---------------------------------------------------
 
@@ -250,4 +300,4 @@ ${rects}
 await mkdir("dist", { recursive: true });
 await writeFile("dist/github-contribution-grid-snake.svg", render(THEMES.light));
 await writeFile("dist/github-contribution-grid-snake-dark.svg", render(THEMES.dark));
-console.log(`${days.length} days, ${COLS} columns, ${eats.length} cells to eat, loop ${((TOTAL * STEP_MS) / 1000).toFixed(1)}s`);
+console.log(`attempt ${attempts}, ${route.length} steps, 0 collisions; ${days.length} days, ${COLS} columns, ${eats.length} cells to eat, loop ${((TOTAL * STEP_MS) / 1000).toFixed(1)}s`);
