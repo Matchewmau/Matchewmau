@@ -72,7 +72,7 @@
 
 <div align="center">
 
-<picture><img src="https://github-profile-summary-cards.vercel.app/api/cards/profile-details?username=Matchewmau&theme=tokyonight" width="100%" alt="Contribution activity over the past year" /></picture>
+<picture><img src="https://raw.githubusercontent.com/Matchewmau/Matchewmau/output/profile.svg" width="100%" alt="Matchewmau: contributions in the last year, public repos, and a chart of weekly contributions" /></picture>
 
 <picture><img src="https://raw.githubusercontent.com/Matchewmau/Matchewmau/output/languages.svg" width="100%" alt="Most used languages across my public repos, each bar labelled with its name and percentage" /></picture>
 
