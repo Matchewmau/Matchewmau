@@ -14,15 +14,20 @@ if (!user) throw new Error("Pass a GitHub username as the first argument.");
 
 // ---- contribution calendar -------------------------------------------------
 
+// The grid shows the current calendar year, January to December, like the
+// year view on a GitHub profile. Days that have not happened yet are empty.
+const YEAR = new Date().getUTCFullYear();
+const TODAY = new Date().toISOString().slice(0, 10);
+
 const LEVELS = { NONE: 0, FIRST_QUARTILE: 1, SECOND_QUARTILE: 2, THIRD_QUARTILE: 3, FOURTH_QUARTILE: 4 };
 
 async function fromGraphQL(token) {
-  const query = `query($login:String!){user(login:$login){contributionsCollection{contributionCalendar{
+  const query = `query($login:String!,$from:DateTime!,$to:DateTime!){user(login:$login){contributionsCollection(from:$from,to:$to){contributionCalendar{
     weeks{contributionDays{date contributionLevel}}}}}}`;
   const res = await fetch("https://api.github.com/graphql", {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "profile-readme-snake" },
-    body: JSON.stringify({ query, variables: { login: user } }),
+    body: JSON.stringify({ query, variables: { login: user, from: `${YEAR}-01-01T00:00:00Z`, to: `${YEAR}-12-31T23:59:59Z` } }),
   });
   const json = await res.json();
   if (!res.ok || json.errors) throw new Error(`GraphQL failed: ${JSON.stringify(json.errors || res.status)}`);
@@ -32,7 +37,7 @@ async function fromGraphQL(token) {
 }
 
 async function fromPage() {
-  const res = await fetch(`https://github.com/users/${user}/contributions`, { headers: { "User-Agent": "profile-readme-snake" } });
+  const res = await fetch(`https://github.com/users/${user}/contributions?from=${YEAR}-01-01&to=${YEAR}-12-31`, { headers: { "User-Agent": "profile-readme-snake" } });
   if (!res.ok) throw new Error(`Contributions page returned ${res.status}`);
   const html = await res.text();
   const days = [];
@@ -262,7 +267,7 @@ function referee({ route, eats }) {
 }
 
 let baseSeed = 0;
-for (const ch of days[days.length - 1].date) baseSeed = (Math.imul(baseSeed, 31) + ch.charCodeAt(0)) >>> 0;
+for (const ch of TODAY) baseSeed = (Math.imul(baseSeed, 31) + ch.charCodeAt(0)) >>> 0;
 // Try many random hunts and keep the shortest clean one. First insist on a
 // gap between the snake and itself; if the grid is too crowded for that, settle
 // for never crossing itself.
