@@ -61,14 +61,13 @@ const COLS = col + 1;
 const firstRow = new Date(`${days[0].date}T00:00:00Z`).getUTCDay();
 
 // ---- route -----------------------------------------------------------------
-// The snake starts on today's cell and hunts: each time it picks one of the
+// The snake comes in through a door on the left edge and hunts: each time it picks one of the
 // few nearest remaining contribution cells at random and walks to it along a
 // path that avoids its own body. The random order is seeded by the date, so
 // the hunt is different every day. It only ever steps on real grid cells.
 
 const START_LEN = 2; // cells
 const CHOICES = 5; // pick the next meal at random among this many nearest
-const COAST = 4; // steps the snake keeps going after its last meal
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const key = (p) => `${p.c},${p.r}`;
 
@@ -83,7 +82,10 @@ const rand = () => {
 };
 
 const food = new Set([...cells].filter(([, level]) => level > 0).map(([k]) => k));
-let head = { c: COLS - 1, r: new Date(`${days[days.length - 1].date}T00:00:00Z`).getUTCDay() };
+// The door: a cell on the left edge. The snake slides in from just outside the
+// picture, and leaves the same way once everything is eaten.
+const door = { c: 0, r: Math.max(firstRow, 3) };
+let head = { c: -1, r: door.r };
 const route = [head];
 const eats = []; // step index at which the head first reaches each contribution cell
 const lastVisit = new Map([[key(head), 0]]);
@@ -96,7 +98,7 @@ const step = (p) => {
   lastVisit.set(key(p), route.length - 1);
   bite();
 };
-bite();
+step(door);
 
 // Is the body still on cell k when the head would arrive there, `d` steps from now?
 const occupied = (k, d, slack) => {
@@ -155,13 +157,14 @@ while (food.size) {
   path.forEach(step);
 }
 
-for (let i = 0; i < COAST; i++) {
-  const prevCell = route[route.length - 2];
-  const options = DIRS.map(([dc, dr]) => ({ c: head.c + dc, r: head.r + dr })).filter((q) => cells.has(key(q)) && !occupied(key(q), 1, 0));
-  if (!options.length) break;
-  const straight = prevCell && options.find((q) => q.c - head.c === head.c - prevCell.c && q.r - head.r === head.r - prevCell.r);
-  step(straight || options[0]);
+// Head home to the door, then keep going left until the whole body is out of
+// the picture (anything left of the grid is clipped by the SVG edge).
+if (key(head) !== key(door)) {
+  let home = null;
+  for (let mode = 0; mode < 3 && !home; mode++) home = findPath(key(door), mode);
+  home.forEach(step);
 }
+for (let i = 1, out = START_LEN + eats.length + 2; i <= out; i++) step({ c: -i, r: door.r });
 
 // ---- geometry and timing ---------------------------------------------------
 
@@ -176,9 +179,9 @@ const cy = (r) => MARGIN + r * PITCH + CELL / 2;
 const MIN_WIDTH = 5;
 const MAX_WIDTH = 10;
 const END = route.length - 1; // step at which the head reaches the last cell
-const FADE = 10; // steps to fade the snake out
+const FADE = 2; // steps to fade the snake out
 const REFILL = 10; // steps for the eaten cells to grow back
-const PAUSE = 14; // steps to rest before looping
+const PAUSE = 12; // steps to rest before looping
 const TOTAL = END + FADE + REFILL + PAUSE;
 // Aim for a loop of about 18 seconds, within a comfortable speed range.
 const STEP_MS = Math.min(90, Math.max(40, 18000 / TOTAL));
