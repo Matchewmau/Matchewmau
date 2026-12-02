@@ -71,8 +71,10 @@ const firstRow = new Date(`${days[0].date}T00:00:00Z`).getUTCDay();
 // If a hunt ends in a trap or a collision, another random hunt is tried.
 
 const START_LEN = 1; // cells: starts as a single block
+const MAX_GROW = 45; // the snake stops growing after this many meals, so busy years still fit
+const grown = (meals) => Math.min(meals, MAX_GROW);
 const CHOICES = 5; // pick the next meal at random among this many nearest
-const MAX_ATTEMPTS = 500;
+const MAX_ATTEMPTS = 1500;
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const key = (p) => `${p.c},${p.r}`;
 const door = { c: 0, r: Math.max(firstRow, 3) };
@@ -85,7 +87,7 @@ const rng = (seed) => () => {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
 
-function buildRoute(seed) {
+function buildRoute(seed, keepGap) {
   const rand = rng(seed);
   const food = new Set([...cells].filter(([, level]) => level > 0).map(([k]) => k));
   let head = { c: -1, r: door.r }; // just outside the picture
@@ -104,14 +106,32 @@ function buildRoute(seed) {
   // now? (Keeps one spare cell behind the tail so the head never grazes it.)
   const occupied = (k, d) => {
     const j = lastVisit.get(k);
-    return j !== undefined && j > route.length - 1 + d - (START_LEN + eats.length) - 1;
+    return j !== undefined && j > route.length - 1 + d - (START_LEN + grown(eats.length)) - 1;
   };
 
-  // Shortest path to `target` that avoids the body. Other food is treated as
-  // a wall, so the snake's length (and so the tail timing) is exact en route.
-  const findPath = (target) => {
+  // Would stepping from p onto q put the head right beside a stretch of body?
+  // (With keepGap on, the snake keeps a one-cell gap from itself at all times.)
+  const beside = (q, p, d) =>
+    keepGap &&
+    DIRS.some(([dc, dr]) => {
+      const n = { c: q.c + dc, r: q.r + dr };
+      return !(n.c === p.c && n.r === p.r) && occupied(key(n), d);
+    });
+
+  // Breadth-first search that avoids the body (and, with keepGap, the cells
+  // beside it). Other food is treated as a wall, so the snake's length, and so
+  // the tail timing, is exact along the way.
+  //   search(target) -> shortest path to that cell, or null
+  //   search(null)   -> path to a far-away reachable cell, to wait out the tail
+  const search = (target) => {
     const prev = new Map([[key(head), null]]);
+    const trace = (q) => {
+      const path = [];
+      for (let at = q; at !== head; at = prev.get(key(at))) path.unshift(at);
+      return path;
+    };
     let frontier = [head];
+    let layers = [];
     for (let d = 1; frontier.length; d++) {
       const next = [];
       for (const p of frontier) {
@@ -120,42 +140,69 @@ function buildRoute(seed) {
           const k = key(q);
           if (!cells.has(k) || prev.has(k)) continue;
           if (k !== target && food.has(k)) continue;
-          if (occupied(k, d)) continue;
+          if (occupied(k, d) || beside(q, p, d)) continue;
           prev.set(k, p);
-          if (k === target) {
-            const path = [];
-            for (let at = q; at !== head; at = prev.get(key(at))) path.unshift(at);
-            return path;
-          }
+          if (k === target) return trace(q);
+          next.push(q);
+        }
+      }
+      if (next.length) layers.push(next);
+      frontier = next;
+    }
+    if (target !== null || !layers.length) return null;
+    // Retreat: somewhere in the farther half of what is reachable.
+    const far = layers.slice(Math.floor(layers.length / 2)).flat();
+    return trace(far[Math.floor(rand() * far.length)]);
+  };
+  // How many cells could the head still get to from where it is now?
+  const roomToMove = () => {
+    const seen = new Set([key(head)]);
+    let frontier = [head];
+    for (let d = 1; frontier.length && seen.size < 60; d++) {
+      const next = [];
+      for (const p of frontier) {
+        for (const [dc, dr] of DIRS) {
+          const q = { c: p.c + dc, r: p.r + dr };
+          const k = key(q);
+          if (!cells.has(k) || seen.has(k) || occupied(k, d) || beside(q, p, d)) continue;
+          seen.add(k);
           next.push(q);
         }
       }
       frontier = next;
     }
-    return null;
+    return seen.size - 1;
   };
 
-  // No path right now: take one safe step towards the most open space and let
-  // the tail move out of the way. Returns false if the snake is boxed in.
-  const openSpace = (from) => {
-    const seen = new Set([key(from)]);
-    const queue = [from];
-    while (queue.length && seen.size < 60) {
-      const p = queue.pop();
-      for (const [dc, dr] of DIRS) {
-        const q = { c: p.c + dc, r: p.r + dr };
-        const k = key(q);
-        if (cells.has(k) && !seen.has(k) && !occupied(k, 0)) seen.add(k), queue.push(q);
+  // Walk a path, but take it all back if any step would touch the body, or if
+  // it ends in a dead end (the snake must still have room to move on).
+  const walk = (path, needRoom = true) => {
+    const saved = { head, steps: route.length, meals: eats.length, eaten: [], visits: [] };
+    let ok = true;
+    for (const p of path) {
+      saved.visits.push([key(p), lastVisit.get(key(p))]);
+      if (food.has(key(p))) saved.eaten.push(key(p));
+      const clear = !occupied(key(p), 1) && !beside(p, head, 1);
+      step(p);
+      if (!clear) {
+        ok = false;
+        break;
       }
     }
-    return seen.size;
+    if (ok && (!needRoom || roomToMove() >= Math.min(40, START_LEN + grown(eats.length) + 6))) return true;
+    head = saved.head;
+    route.length = saved.steps;
+    eats.length = saved.meals;
+    saved.eaten.forEach((k) => food.add(k));
+    saved.visits.reverse().forEach(([k, j]) => (j === undefined ? lastVisit.delete(k) : lastVisit.set(k, j)));
+    return false;
   };
-  const survive = () => {
-    const options = DIRS.map(([dc, dr]) => ({ c: head.c + dc, r: head.r + dr })).filter((q) => cells.has(key(q)) && !occupied(key(q), 1));
-    if (!options.length) return false;
-    options.sort((a, b) => openSpace(b) - openSpace(a));
-    step(options[0]);
-    return true;
+  const retreat = () => {
+    for (let tries = 0; tries < 6; tries++) {
+      const path = search(null);
+      if (path && walk(path)) return true;
+    }
+    return false;
   };
 
   let stalls = 0;
@@ -171,49 +218,72 @@ function buildRoute(seed) {
       const j = Math.floor(rand() * (i + 1));
       [pool[i], pool[j]] = [pool[j], pool[i]];
     }
-    let path = null;
-    for (const t of [...pool, ...byDistance.slice(CHOICES)]) if ((path = findPath(t.k))) break;
-    if (path) {
-      path.forEach(step);
-      stalls = 0;
-    } else if (++stalls > 80 || !survive()) return null;
+    let moved = false;
+    for (const t of [...pool, ...byDistance.slice(CHOICES)]) {
+      const path = search(t.k);
+      if (path && walk(path)) {
+        moved = true;
+        break;
+      }
+    }
+    if (moved) stalls = 0;
+    else if (++stalls > 40 || !retreat()) return null;
   }
 
   stalls = 0;
   while (key(head) !== key(door)) {
-    const path = findPath(key(door));
-    if (path) path.forEach(step);
-    else if (++stalls > 80 || !survive()) return null;
+    const path = search(key(door));
+    if (path && walk(path, false)) continue;
+    if (++stalls > 40 || !retreat()) return null;
   }
   // Keep going left until the whole body is out of the picture (anything left
   // of the grid is clipped by the SVG edge).
-  for (let i = 1, out = START_LEN + eats.length + 2; i <= out; i++) step({ c: -i, r: door.r });
+  for (let i = 1, out = START_LEN + grown(eats.length) + 2; i <= out; i++) step({ c: -i, r: door.r });
   return { route, eats };
 }
 
-// The referee: replay the route and count the steps where the head lands on a
-// cell the body is still covering.
-function collisions({ route, eats }) {
+// The referee: replay the route as it is drawn and count the steps where the
+// head lands on its body (`hits`) or right beside it (`touches`).
+function referee({ route, eats }) {
   let hits = 0;
+  let touches = 0;
   for (let s = 1; s < route.length; s++) {
     if (route[s].c < 0) continue; // outside the picture
-    const len = START_LEN + eats.filter((e) => e < s).length;
-    for (let j = Math.max(0, s - len + 1); j < s; j++) {
-      if (route[j].c === route[s].c && route[j].r === route[s].r) hits++;
+    const len = START_LEN + grown(eats.filter((e) => e < s).length);
+    // The drawn body reaches one cell further back than its length in cells.
+    for (let j = Math.max(0, s - len); j < s; j++) {
+      const gap = Math.abs(route[j].c - route[s].c) + Math.abs(route[j].r - route[s].r);
+      if (gap === 0) hits++;
+      else if (gap === 1 && j < s - 1) touches++;
     }
   }
-  return hits;
+  return { hits, touches };
 }
 
 let baseSeed = 0;
 for (const ch of days[days.length - 1].date) baseSeed = (Math.imul(baseSeed, 31) + ch.charCodeAt(0)) >>> 0;
+// Try many random hunts and keep the shortest clean one. First insist on a
+// gap between the snake and itself; if the grid is too crowded for that, settle
+// for never crossing itself.
 let hunt = null;
 let attempts = 0;
-while (!hunt && attempts < MAX_ATTEMPTS) {
-  const candidate = buildRoute(baseSeed + attempts++);
-  if (candidate && collisions(candidate) === 0) hunt = candidate;
+let rule = "";
+for (const keepGap of [true, false]) {
+  const clean = [];
+  for (let i = 0; i < MAX_ATTEMPTS && (clean.length < 12 || i < 60) && !(clean.length && i >= 400); i++) {
+    const candidate = buildRoute(baseSeed + i, keepGap);
+    attempts++;
+    if (!candidate) continue;
+    const { hits, touches } = referee(candidate);
+    if (hits === 0 && (touches === 0 || !keepGap)) clean.push(candidate);
+  }
+  if (clean.length) {
+    hunt = clean.reduce((best, c) => (c.route.length < best.route.length ? c : best));
+    rule = keepGap ? "never touches itself" : "never crosses itself";
+    break;
+  }
 }
-if (!hunt) throw new Error(`No collision-free hunt found in ${MAX_ATTEMPTS} attempts; keeping the previous image.`);
+if (!hunt) throw new Error(`No hunt without self-contact found in ${attempts} attempts; keeping the previous image.`);
 const { route, eats } = hunt;
 
 // ---- geometry and timing ---------------------------------------------------
@@ -226,8 +296,8 @@ const H = MARGIN * 2 + 7 * PITCH - (PITCH - CELL);
 const cx = (c) => MARGIN + c * PITCH + CELL / 2;
 const cy = (r) => MARGIN + r * PITCH + CELL / 2;
 
-const MIN_WIDTH = 5;
-const MAX_WIDTH = 10;
+const MIN_WIDTH = 4;
+const MAX_WIDTH = 8;
 const END = route.length - 1; // step at which the head reaches the last cell
 const FADE = 2; // steps to fade the snake out
 const REFILL = 10; // steps for the eaten cells to grow back
@@ -240,8 +310,8 @@ const n = (v) => Number(v.toFixed(2));
 
 // Length after `s` steps: each meal adds one cell, paid out over the next step
 // (the tail simply waits one step, exactly like the classic game).
-const eatenAt = (s) => eats.reduce((sum, e) => sum + Math.min(1, Math.max(0, s - e)), 0);
-const widthAt = (s) => MIN_WIDTH + (MAX_WIDTH - MIN_WIDTH) * (eats.length ? eatenAt(s) / eats.length : 0);
+const eatenAt = (s) => Math.min(MAX_GROW, eats.reduce((sum, e) => sum + Math.min(1, Math.max(0, s - e)), 0));
+const widthAt = (s) => MIN_WIDTH + (MAX_WIDTH - MIN_WIDTH) * (eats.length ? eatenAt(s) / grown(eats.length) : 0);
 
 const keySteps = [...new Set([0, END, ...eats, ...eats.map((e) => e + 1)])].filter((s) => s <= END).sort((a, b) => a - b);
 const GAP = 100000;
@@ -300,4 +370,4 @@ ${rects}
 await mkdir("dist", { recursive: true });
 await writeFile("dist/github-contribution-grid-snake.svg", render(THEMES.light));
 await writeFile("dist/github-contribution-grid-snake-dark.svg", render(THEMES.dark));
-console.log(`attempt ${attempts}, ${route.length} steps, 0 collisions; ${days.length} days, ${COLS} columns, ${eats.length} cells to eat, loop ${((TOTAL * STEP_MS) / 1000).toFixed(1)}s`);
+console.log(`${attempts} hunts tried, picked ${route.length} steps (${rule}); ${days.length} days, ${COLS} columns, ${eats.length} cells to eat, loop ${((TOTAL * STEP_MS) / 1000).toFixed(1)}s`);

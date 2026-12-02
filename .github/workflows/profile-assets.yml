@@ -2,7 +2,7 @@ name: Generate profile assets
 
 on:
   schedule:
-    - cron: "0 0 * * *" # daily at 00:00 UTC
+    - cron: "17 */6 * * *" # every 6 hours, so new commits show up the same day
   workflow_dispatch:
   push:
     branches: [main]
