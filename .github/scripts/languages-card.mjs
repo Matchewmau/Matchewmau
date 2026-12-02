@@ -3,7 +3,8 @@
 // own name and percentage, so nothing has to be matched to a colour legend.
 //
 // Usage: node .github/scripts/languages-card.mjs <github-username>
-// Uses GITHUB_TOKEN when set (higher rate limit); works without it too.
+// Set LANGUAGES_TOKEN (a personal token) to include private repos; otherwise
+// it counts public repos only, using GITHUB_TOKEN if present.
 
 import { mkdir, writeFile } from "node:fs/promises";
 
@@ -13,30 +14,56 @@ if (!user) throw new Error("Pass a GitHub username as the first argument.");
 const TOP = 6;
 // Notebook byte counts include embedded outputs and images, which swamps real code.
 const EXCLUDE = new Set(["Jupyter Notebook"]);
+// No single repo may count for more than this much code, so one giant repo
+// (often generated or vendored files) cannot swamp everything else.
+const MAX_BYTES_PER_REPO = 2_000_000;
 const COLORS = ["#70a5fd", "#38bdae", "#bf91f3", "#ff9e64", "#f7768e", "#e0af68"];
 
-const headers = { "User-Agent": "profile-readme-languages-card", Accept: "application/vnd.github+json" };
-if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+// Two tokens, two reaches:
+//   LANGUAGES_TOKEN  a personal token of the profile owner; lets the chart count
+//                    private repos too (only the totals are ever published)
+//   GITHUB_TOKEN     the workflow's own token; public repos only
+const base = { "User-Agent": "profile-readme-languages-card", Accept: "application/vnd.github+json" };
+const auth = (token) => (token ? { ...base, Authorization: `Bearer ${token}` } : base);
 
-async function get(url) {
+async function get(url, headers) {
   const res = await fetch(url, { headers });
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url}`);
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url.replace(/\?.*/, "")}`);
   return res.json();
 }
 
-const repos = [];
-for (let page = 1; ; page++) {
-  const batch = await get(`https://api.github.com/users/${user}/repos?per_page=100&type=owner&page=${page}`);
-  repos.push(...batch);
-  if (batch.length < 100) break;
+async function listRepos(url, headers) {
+  const repos = [];
+  for (let page = 1; ; page++) {
+    const batch = await get(`${url}&per_page=100&page=${page}`, headers);
+    repos.push(...batch);
+    if (batch.length < 100) return repos;
+  }
 }
+
+let headers = auth(process.env.GITHUB_TOKEN);
+let repos = null;
+let scope = "public";
+if (process.env.LANGUAGES_TOKEN) {
+  try {
+    const personal = auth(process.env.LANGUAGES_TOKEN);
+    const me = await get("https://api.github.com/user", personal);
+    if (me.login.toLowerCase() !== user.toLowerCase()) throw new Error(`token belongs to ${me.login}, not ${user}`);
+    repos = await listRepos("https://api.github.com/user/repos?affiliation=owner&visibility=all", personal);
+    headers = personal;
+    scope = "all";
+  } catch (err) {
+    console.warn(`LANGUAGES_TOKEN not usable (${err.message}); falling back to public repos only.`);
+  }
+}
+repos ??= await listRepos(`https://api.github.com/users/${user}/repos?type=owner`, headers);
 
 const totals = new Map();
 for (const repo of repos.filter((r) => !r.fork)) {
-  const langs = await get(repo.languages_url);
-  for (const [name, bytes] of Object.entries(langs)) {
-    if (!EXCLUDE.has(name)) totals.set(name, (totals.get(name) || 0) + bytes);
-  }
+  const langs = Object.entries(await get(repo.languages_url, headers)).filter(([name]) => !EXCLUDE.has(name));
+  const size = langs.reduce((sum, [, bytes]) => sum + bytes, 0);
+  const scale = size > MAX_BYTES_PER_REPO ? MAX_BYTES_PER_REPO / size : 1;
+  for (const [name, bytes] of langs) totals.set(name, (totals.get(name) || 0) + bytes * scale);
 }
 
 const sum = [...totals.values()].reduce((a, b) => a + b, 0);
@@ -85,11 +112,13 @@ const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" wid
   </style>
   <rect width="${W}" height="${H}" rx="10" fill="#1a1b27"/>
   <text x="${PAD}" y="36" class="title">Most used languages</text>
-  <text x="${W - PAD}" y="36" class="sub" text-anchor="end">share of code across my public repos</text>
+  <text x="${W - PAD}" y="36" class="sub" text-anchor="end">${scope === "all" ? "share of code across all my repos, public and private" : "share of code across my public repos"}</text>
 ${bars}
 </svg>
 `;
 
 await mkdir("dist", { recursive: true });
 await writeFile("dist/languages.svg", svg);
+const counted = repos.filter((r) => !r.fork);
+console.log(`${scope} repos: ${counted.length} counted (${counted.filter((r) => r.private).length} private)`);
 console.log(rows.map((r) => `${r.name.padEnd(14)} ${r.pct.toFixed(1)}%`).join("\n"));

@@ -30,6 +30,8 @@ jobs:
         run: node .github/scripts/languages-card.mjs "${{ github.repository_owner }}"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Optional: a personal token so private repos are counted too.
+          LANGUAGES_TOKEN: ${{ secrets.PROFILE_STATS_TOKEN }}
 
       - name: Generate contribution snake
         run: node .github/scripts/snake.mjs "${{ github.repository_owner }}"
