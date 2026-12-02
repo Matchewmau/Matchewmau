@@ -236,8 +236,9 @@ function buildRoute(seed, keepGap) {
     if (path && walk(path, false)) continue;
     if (++stalls > 40 || !retreat()) return null;
   }
-  // Keep going left until the whole body is out of the picture (anything left
-  // of the grid is clipped by the SVG edge).
+  // Keep going left until the whole body is out of the grid (anything left of
+  // the grid is clipped, so the snake vanishes at the edge instead of sliding
+  // over the weekday labels).
   for (let i = 1, out = START_LEN + grown(eats.length) + 2; i <= out; i++) step({ c: -i, r: door.r });
   return { route, eats };
 }
@@ -291,10 +292,35 @@ const { route, eats } = hunt;
 const PITCH = 14; // distance between cell centres
 const CELL = 10;
 const MARGIN = 10;
-const W = MARGIN * 2 + COLS * PITCH - (PITCH - CELL);
-const H = MARGIN * 2 + 7 * PITCH - (PITCH - CELL);
-const cx = (c) => MARGIN + c * PITCH + CELL / 2;
-const cy = (r) => MARGIN + r * PITCH + CELL / 2;
+const LEFT = 36; // room for the weekday labels
+const TOP = 26; // room for the month labels
+const W = LEFT + MARGIN + COLS * PITCH - (PITCH - CELL);
+const H = TOP + MARGIN + 7 * PITCH - (PITCH - CELL);
+const cx = (c) => LEFT + c * PITCH + CELL / 2;
+const cy = (r) => TOP + r * PITCH + CELL / 2;
+
+// Labels, laid out the way GitHub's own contribution graph does it: a month
+// name above the first column that starts in that month, and Mon/Wed/Fri down
+// the side.
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const columnMonth = []; // month of the first day placed in each column
+{
+  let c = 0;
+  days.forEach((d, i) => {
+    const date = new Date(`${d.date}T00:00:00Z`);
+    if (i > 0 && date.getUTCDay() === 0) c++;
+    columnMonth[c] ??= date.getUTCMonth();
+  });
+}
+let monthLabels = [];
+columnMonth.forEach((m, c) => {
+  if (c === 0 || m !== columnMonth[c - 1]) monthLabels.push({ c, m });
+});
+// Drop a label that would run into the next one (a short first or last month).
+monthLabels = monthLabels.filter((l, i) => (monthLabels[i + 1]?.c ?? COLS + 1) - l.c >= 3);
+const labels =
+  monthLabels.map((l) => `<text class="l" x="${LEFT + l.c * PITCH}" y="${TOP - 9}">${MONTHS[l.m]}</text>`).join("") +
+  [[1, "Mon"], [3, "Wed"], [5, "Fri"]].map(([r, name]) => `<text class="l" x="${LEFT - 8}" y="${cy(r) + 3.5}" text-anchor="end">${name}</text>`).join("");
 
 const MIN_WIDTH = 4;
 const MAX_WIDTH = 8;
@@ -330,13 +356,14 @@ const pathD = route.map((p, i) => `${i ? "L" : "M"}${cx(p.c)} ${cy(p.r)}`).join(
 // ---- render ----------------------------------------------------------------
 
 const THEMES = {
-  light: { empty: "#ebedf0", levels: ["#9be9a8", "#40c463", "#30a14e", "#216e39"], body: "#8250df", head: "#6639ba" },
-  dark: { empty: "#161b22", levels: ["#0e4429", "#006d32", "#26a641", "#39d353"], body: "#bf91f3", head: "#e7d6ff" },
+  light: { empty: "#ebedf0", levels: ["#9be9a8", "#40c463", "#30a14e", "#216e39"], body: "#8250df", head: "#6639ba", label: "#57606a" },
+  dark: { empty: "#161b22", levels: ["#0e4429", "#006d32", "#26a641", "#39d353"], body: "#bf91f3", head: "#e7d6ff", label: "#c9d1d9" },
 };
 
 function render(t) {
   const dur = `${((TOTAL * STEP_MS) / 1000).toFixed(2)}s`;
   let css = `.c{shape-rendering:geometricPrecision}
+.l{font:10px -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:${t.label}}
 .s{fill:none;stroke-linecap:round;stroke-linejoin:round;animation:${dur} linear infinite}
 #snake{animation:fade ${dur} linear infinite}
 #body{stroke:${t.body};animation-name:body}
@@ -348,7 +375,7 @@ function render(t) {
   let rects = "";
   for (const [key, level] of cells) {
     const [c, r] = key.split(",").map(Number);
-    const base = `<rect class="c" x="${MARGIN + c * PITCH}" y="${MARGIN + r * PITCH}" width="${CELL}" height="${CELL}" rx="2"`;
+    const base = `<rect class="c" x="${LEFT + c * PITCH}" y="${TOP + r * PITCH}" width="${CELL}" height="${CELL}" rx="2"`;
     if (level === 0) {
       rects += `${base} fill="${t.empty}"/>`;
       continue;
@@ -361,8 +388,10 @@ function render(t) {
   }
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="A snake eating its way through my GitHub contribution graph, growing as it goes">
 <style>${css}</style>
+<clipPath id="grid"><rect x="${LEFT - 3}" y="${TOP - 3}" width="${W}" height="${H}"/></clipPath>
+${labels}
 ${rects}
-<g id="snake"><path id="body" class="s" d="${pathD}"/><path id="head" class="s" d="${pathD}"/></g>
+<g clip-path="url(#grid)"><g id="snake"><path id="body" class="s" d="${pathD}"/><path id="head" class="s" d="${pathD}"/></g></g>
 </svg>
 `;
 }
